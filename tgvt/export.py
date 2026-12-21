@@ -1,5 +1,6 @@
 """Read a Telegram Desktop chat export (HTML format) into plain message records."""
 import glob
+import html
 import os
 import re
 from html.parser import HTMLParser
@@ -75,6 +76,20 @@ class _Parser(HTMLParser):
             self.buf.append(data)
 
 
+TITLE_RE = re.compile(r'<div class="page_header">.*?<div class="text bold">\s*(.*?)\s*</div>', re.S)
+
+
+def chat_title(export_dir):
+    """The chat's name from the header of the first page ('' if not found)."""
+    export_dir = os.path.abspath(os.path.expanduser(export_dir))
+    first = os.path.join(export_dir, "messages.html")
+    if not os.path.isfile(first):
+        return ""
+    with open(first, encoding="utf-8", errors="replace") as f:
+        m = TITLE_RE.search(f.read(200_000))
+    return html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else ""
+
+
 def read_export(export_dir):
     """Return messages of one export folder, oldest first.
 
@@ -88,6 +103,8 @@ def read_export(export_dir):
         raise SystemExit(f"no messages*.html in {export_dir}: is this a Telegram Desktop HTML export?")
     root = os.path.realpath(export_dir)
     pages = [pg for pg in pages if inside(root, os.path.basename(pg))]  # no pages symlinked from elsewhere
+    if not pages:
+        raise SystemExit(f"the messages*.html files in {export_dir} point outside the folder")
     p = _Parser()
     for page in pages:
         with open(page, encoding="utf-8") as f:

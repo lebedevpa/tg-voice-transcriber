@@ -96,22 +96,35 @@ class RenderTest(unittest.TestCase):
             shutil.copytree(FIXTURE, a)
             shutil.copytree(FIXTURE, b)
             open(os.path.join(b, "voice_messages", "audio_1@02-01-2026_09-16-10.ogg"), "wb").close()  # only b has it
-            messages, jobs = _prepare([a, b], out)
+            messages, jobs, _ = _prepare([a, b], out)
             self.assertEqual(len(messages), 4)
             self.assertEqual([j["file"] for j in jobs], [os.path.join(os.path.realpath(b), "voice_messages", "audio_1@02-01-2026_09-16-10.ogg")])
         finally:
             shutil.rmtree(tmp)
 
-    def test_output_folder_refuses_another_chat(self):
-        from tgvt.__main__ import _check_model
+    def test_output_folder_refuses_another_chat_or_model(self):
+        from tgvt.__main__ import _check_model, _prepare
         tmp = tempfile.mkdtemp()
         try:
-            _check_model(tmp, "m", "int8", "", ["/x/chat1"])
-            with open(os.path.join(tmp, "transcripts.jsonl"), "w") as f:
+            a, other, out = (os.path.join(tmp, n) for n in ("a", "other", "out"))
+            shutil.copytree(FIXTURE, a)
+            shutil.copytree(FIXTURE, other)
+            p = os.path.join(other, "messages.html")
+            with open(p, encoding="utf-8") as f:
+                html = f.read()
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(html.replace("Alice\n   </div>", "Carol\n   </div>", 1))
+            _, _, chat = _prepare([a, a], out)  # the same folder twice is fine
+            self.assertEqual(chat, "Alice")
+            _check_model(out, "m", "int8", "", chat)
+            with open(os.path.join(out, "transcripts.jsonl"), "w") as f:
                 f.write('{"file": "a"}\n')
-            _check_model(tmp, "m", "int8", "", ["/x/chat1", "/x/chat1-newer"])  # adding a newer export is fine
             with self.assertRaises(SystemExit):
-                _check_model(tmp, "m", "int8", "", ["/x/chat2"])
+                _prepare([other], out)  # another chat into the same folder
+            with self.assertRaises(SystemExit):
+                _prepare([a, other], os.path.join(tmp, "out2"))  # two different chats at once
+            with self.assertRaises(SystemExit):
+                _check_model(out, "other-model", "int8", "", chat)
         finally:
             shutil.rmtree(tmp)
 
