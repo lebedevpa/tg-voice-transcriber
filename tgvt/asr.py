@@ -17,9 +17,10 @@ _model = None
 _init_error = None
 
 
-def jobs_from(messages, export_dirs):
-    """Audio jobs: every voice/round message found on disk, plus stray audio files in those folders."""
-    jobs, seen = [], set()
+def jobs_from(messages, export_dirs, skip=()):
+    """Audio jobs: every voice/round message found on disk, plus stray audio files in those folders.
+    skip: files of duplicate messages from overlapping exports (already covered by another copy)."""
+    jobs, seen = [], set(skip)
     from .export import inside
     for m in messages:
         if m["kind"] and m["file"] and m["file"] not in seen and os.path.exists(m["file"]):
@@ -49,7 +50,12 @@ def repair(path):
     with open(path, "rb+") as f:
         data = f.read()
         if data and not data.endswith(b"\n"):
-            f.truncate(data.rfind(b"\n") + 1)
+            tail = data[data.rfind(b"\n") + 1 :]
+            try:
+                json.loads(tail)
+                f.write(b"\n")  # a complete record that only lacks its newline: keep it
+            except ValueError:
+                f.truncate(data.rfind(b"\n") + 1)
 
 
 def load_done(path):
@@ -119,7 +125,7 @@ def _work(job):
         raise RuntimeError(_init_error)
     t0 = time.time()
     a = _decode(job["file"])
-    if a is None:
+    if a is None or len(a) == 0:  # no samples at all: broken or cut-off file, try again next run
         return dict(job, error="ffmpeg could not read the file", t=round(time.time(), 1))
     r = dict(job, dur=round(len(a) / SR, 1), text="")
     if len(a) >= SR // 2:

@@ -113,11 +113,15 @@ def write_html(rows, path, title="Telegram chat"):
 def load_jsonl(path):
     if not os.path.exists(path):
         return []
-    rows = []
-    with open(path, encoding="utf-8") as f:
+    rows, bad = [], 0
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if not line.strip():
+                continue
             try:
                 rows.append(json.loads(line))
             except ValueError:  # a half-written line after a crash
-                pass
+                bad += 1
+    if bad:
+        print(f"warning: skipped {bad} damaged line(s) in {path}", flush=True)
     return rows

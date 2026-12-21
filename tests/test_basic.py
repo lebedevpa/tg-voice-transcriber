@@ -77,6 +77,44 @@ class RenderTest(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_repair_keeps_complete_last_record(self):
+        from tgvt.asr import load_done
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "t.jsonl")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('{"file": "a"}\n{"file": "b"}')
+            self.assertEqual(load_done(p), {"a", "b"})
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_overlapping_exports_merge_and_prefer_present_audio(self):
+        from tgvt.__main__ import _prepare
+        tmp = tempfile.mkdtemp()
+        try:
+            a, b, out = (os.path.join(tmp, n) for n in ("a", "b", "out"))
+            shutil.copytree(FIXTURE, a)
+            shutil.copytree(FIXTURE, b)
+            open(os.path.join(b, "voice_messages", "audio_1@02-01-2026_09-16-10.ogg"), "wb").close()  # only b has it
+            messages, jobs = _prepare([a, b], out)
+            self.assertEqual(len(messages), 4)
+            self.assertEqual([j["file"] for j in jobs], [os.path.join(os.path.realpath(b), "voice_messages", "audio_1@02-01-2026_09-16-10.ogg")])
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_output_folder_refuses_another_chat(self):
+        from tgvt.__main__ import _check_model
+        tmp = tempfile.mkdtemp()
+        try:
+            _check_model(tmp, "m", "int8", "", ["/x/chat1"])
+            with open(os.path.join(tmp, "transcripts.jsonl"), "w") as f:
+                f.write('{"file": "a"}\n')
+            _check_model(tmp, "m", "int8", "", ["/x/chat1", "/x/chat1-newer"])  # adding a newer export is fine
+            with self.assertRaises(SystemExit):
+                _check_model(tmp, "m", "int8", "", ["/x/chat2"])
+        finally:
+            shutil.rmtree(tmp)
+
 
 if __name__ == "__main__":
     unittest.main()

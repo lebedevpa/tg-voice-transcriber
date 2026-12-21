@@ -5,7 +5,7 @@ Turn every voice message and round video ("video note") in a Telegram chat into 
 [Русская версия ниже](#по-русски)
 
 - Works on a **Telegram Desktop export** (HTML), so it can process years of history at once, including round videos.
-- Speech recognition runs locally with [onnx-asr](https://github.com/istupakov/onnx-asr). Default model: **GigaAM v2** (Russian). Your audio and text are never uploaded; the only download is the model on the first run, and ONNX Runtime usage telemetry is switched off.
+- Speech recognition runs locally with [onnx-asr](https://github.com/istupakov/onnx-asr). Default model: **GigaAM v2** (Russian). Your audio and text are never uploaded; the only download is the model on the first run, and ONNX Runtime's usage telemetry (a Windows feature) is switched off.
 - Every transcript keeps its date and sender, taken from the export.
 - A live progress page on `127.0.0.1` (at a random address it prints, so other users of the computer cannot open it) shows files done, speed, time left and the latest transcripts.
 - Resumable: stop with Ctrl+C, run the same command again, it continues where it stopped. Newest messages go first.
@@ -56,7 +56,7 @@ Other commands: `tgvt parse` (only read the export), `tgvt dashboard --out DIR` 
 - `jobs.jsonl`: audio files to transcribe.
 - `transcripts.jsonl`: one line per file: `file`, `date`, `from`, `kind`, `dur` (seconds), `text`.
 - `errors.jsonl`: files ffmpeg could not read; they are tried again on the next run.
-- `meta.json`: the model used. One output folder holds transcripts of one model; use another `--out` to try a different model.
+- `meta.json`: the model and export folders used. One output folder holds one chat and one model; use another `--out` to try a different model or chat (adding a newer export of the same chat is fine).
 - `chat.html`, `chat.txt`: the chat with transcripts inline.
 
 Your chat stays on your disk. The output folder is created readable only by you; keep it private, it contains the conversation.
@@ -86,7 +86,7 @@ MIT. Models have their own licenses, see their pages on Hugging Face.
 Расшифровывает все голосовые и кружочки из чата Telegram **без интернета, на твоём компьютере**, и собирает переписку с текстом расшифровок на своих местах.
 
 - Берёт **экспорт Telegram Desktop** (HTML), поэтому за один запуск обрабатывает годы переписки, включая кружочки.
-- Распознавание локальное через [onnx-asr](https://github.com/istupakov/onnx-asr), по умолчанию модель **GigaAM v2** для русского. Ничего никуда не отправляется.
+- Распознавание локальное через [onnx-asr](https://github.com/istupakov/onnx-asr), по умолчанию модель **GigaAM v2** для русского. Аудио и текст никуда не отправляются: из интернета скачивается только модель при первом запуске, а телеметрию ONNX Runtime (она бывает в Windows) инструмент отключает.
 - У каждой расшифровки есть дата и автор из экспорта.
 - Живая страница прогресса на `127.0.0.1`: сколько готово, скорость, сколько осталось, последние расшифровки.
 - Можно прервать Ctrl+C и запустить ту же команду снова: продолжит с места остановки. Сначала идут свежие сообщения.

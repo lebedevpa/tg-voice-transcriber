@@ -86,11 +86,12 @@ def read_export(export_dir):
     pages = sorted(glob.glob(os.path.join(glob.escape(export_dir), "messages*.html")), key=_page_no)
     if not pages:
         raise SystemExit(f"no messages*.html in {export_dir}: is this a Telegram Desktop HTML export?")
+    root = os.path.realpath(export_dir)
+    pages = [pg for pg in pages if inside(root, os.path.basename(pg))]  # no pages symlinked from elsewhere
     p = _Parser()
     for page in pages:
         with open(page, encoding="utf-8") as f:
             p.feed(f.read())
-    root = os.path.realpath(export_dir)
     last = ""
     for m in p.msgs:
         if m["from"]:

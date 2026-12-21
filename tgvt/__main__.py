@@ -24,20 +24,29 @@ def _private_dir(out):
 def _prepare(exports, out):
     _private_dir(out)
     exports = [os.path.abspath(os.path.expanduser(e)) for e in exports]
-    messages, seen = [], set()
+    by_key, plain, dupes = {}, [], set()
     for e in exports:
         part = read_export(e)
         print(f"{e}: {len(part)} messages", flush=True)
-        for m in part:  # overlapping exports of one chat share message ids
-            if m["id"] and m["id"] in seen:
+        for m in part:
+            if not m["id"]:
+                plain.append(m)
                 continue
-            seen.add(m["id"])
-            messages.append(m)
-    messages.sort(key=lambda m: m["date"])
+            key = (m["id"], m["date"])  # overlapping exports of one chat repeat id and date
+            old = by_key.get(key)
+            if old is None:
+                by_key[key] = m
+                continue
+            # keep the copy whose audio is really on disk (a stalled export may lack the file)
+            keep, drop = (m, old) if m["file"] and not os.path.exists(old["file"] or "") and os.path.exists(m["file"]) else (old, m)
+            by_key[key] = keep
+            if drop["file"]:
+                dupes.add(drop["file"])
+    messages = sorted(plain + list(by_key.values()), key=lambda m: m["date"])
     with open(os.path.join(out, "messages.jsonl"), "w", encoding="utf-8") as f:
         for m in messages:
             f.write(json.dumps(m, ensure_ascii=False) + "\n")
-    jobs = jobs_from(messages, exports)
+    jobs = jobs_from(messages, exports, dupes)
     with open(os.path.join(out, "jobs.jsonl"), "w", encoding="utf-8") as f:
         for j in jobs:
             f.write(json.dumps(j, ensure_ascii=False) + "\n")
@@ -46,15 +55,20 @@ def _prepare(exports, out):
     return messages, jobs
 
 
-def _check_model(out, model, quant):
-    """Refuse to mix transcripts of different models in one output folder."""
+def _check_model(out, model, quant, model_path, exports):
+    """Refuse to mix transcripts of different models or different chats in one output folder."""
     meta_path = os.path.join(out, "meta.json")
-    meta = {"model": model, "quant": quant}
-    if os.path.exists(meta_path):
+    meta = {"model": model, "quant": quant, "model_path": os.path.abspath(os.path.expanduser(model_path)) if model_path else "",
+            "exports": sorted(os.path.abspath(os.path.expanduser(e)) for e in exports)}
+    tr = os.path.join(out, "transcripts.jsonl")
+    if os.path.exists(meta_path) and os.path.exists(tr) and os.path.getsize(tr) > 0:
         with open(meta_path, encoding="utf-8") as f:
             old = json.load(f)
-        if old != meta and os.path.exists(os.path.join(out, "transcripts.jsonl")):
-            sys.exit(f"{out} already has transcripts made with {old}; use another --out for {meta}")
+        if {k: old.get(k) for k in ("model", "quant", "model_path")} != {k: meta[k] for k in ("model", "quant", "model_path")}:
+            sys.exit(f"{out} already has transcripts made with another model ({old.get('model')}); use another --out")
+        if not set(old.get("exports", [])) <= set(meta["exports"]):
+            sys.exit(f"{out} already has transcripts of other export folders {old.get('exports')}; use another --out, "
+                     "or pass those folders too")
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f)
 
@@ -111,7 +125,7 @@ def main(argv=None):
         _render(out, a.title)
     elif a.cmd == "run":
         _private_dir(out)
-        _check_model(out, a.model, "" if a.quant == "none" else a.quant)
+        _check_model(out, a.model, "" if a.quant == "none" else a.quant, a.model_path, a.exports)
         _, jobs = _prepare(a.exports, out)
         if a.port:
             from .dashboard import serve
