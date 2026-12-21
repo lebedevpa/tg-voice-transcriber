@@ -18,30 +18,44 @@ def merge(messages, transcripts):
     rows = []
     for m in messages:
         t = by_file.get(m["file"]) if m["kind"] else None
-        if t is not None and t.get("fid") and t["fid"] != fid(m["file"]):
-            t = None  # the file under this name changed since it was transcribed
+        now = fid(m["file"]) if m["file"] else ""
+        if t is not None and t.get("fid") and now and t["fid"] != now:
+            t = None  # the file under this name changed since it was transcribed (a deleted export is fine)
         rows.append({**m, "asr": t["text"] if t else None, "dur": t["dur"] if t else None})
     return rows
 
 
+def replace_file(path, write):
+    """Write through a temporary file and keep the previous version as <name>.bak."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        write(f)
+    if os.path.exists(path):
+        os.replace(path, path + ".bak")
+    os.replace(tmp, path)
+
+
 def write_txt(rows, path):
-    with open(path, "w", encoding="utf-8") as f:
-        for r in rows:
-            head = f"{r['date'][:16].replace('T', ' ')} {r['from']}:"
-            parts = []
-            if r["fwd"]:
-                parts.append("[forwarded]")
-            if r["kind"]:
-                label = KIND_LABEL[r["kind"]]
-                if r["asr"] is None:
-                    parts.append(f"[{label}, not transcribed]")
-                else:
-                    parts.append(f"[{label} {_fmt_dur(r['dur'])}] {r['asr'] or '(no speech)'}")
-            elif r["media"]:
-                parts.append(f"[{r['media'].split('/', 1)[0]}]")
-            if r["text"]:
-                parts.append(r["text"].replace("\n", " / "))
-            f.write(head + " " + " ".join(parts) + "\n")
+    replace_file(path, lambda f: _txt(rows, f))
+
+
+def _txt(rows, f):
+    for r in rows:
+        head = f"{r['date'][:16].replace('T', ' ')} {r['from']}:"
+        parts = []
+        if r["fwd"]:
+            parts.append("[forwarded]")
+        if r["kind"]:
+            label = KIND_LABEL[r["kind"]]
+            if r["asr"] is None:
+                parts.append(f"[{label}, not transcribed]")
+            else:
+                parts.append(f"[{label} {_fmt_dur(r['dur'])}] {r['asr'] or '(no speech)'}")
+        elif r["media"]:
+            parts.append(f"[{r['media'].split('/', 1)[0]}]")
+        if r["text"]:
+            parts.append(r["text"].replace("\n", " / "))
+        f.write(head + " " + " ".join(parts) + "\n")
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>__TITLE__</title>
@@ -109,8 +123,7 @@ def write_html(rows, path, title="Telegram chat"):
     values = {"__TITLE__": safe_title, "__FROM__": dump(names), "__ROWS__": dump(data)}
     # One pass, so a sender or message that contains a placeholder name is not substituted again.
     html = re.sub(r"__(TITLE|FROM|ROWS)__", lambda m: values[m.group(0)], PAGE)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(html)
+    replace_file(path, lambda f: f.write(html))
 
 
 def load_jsonl(path, strict=False):

@@ -35,7 +35,8 @@ def jobs_from(messages, export_dirs, skip=()):
     for m in messages:
         if m["kind"] and m["file"] and m["file"] not in seen and os.path.exists(m["file"]):
             seen.add(m["file"])
-            jobs.append({"file": m["file"], "fid": fid(m["file"]), "date": m["date"], "from": m["from"], "kind": m["kind"]})
+            jobs.append({"file": m["file"], "fid": fid(m["file"]), "date": m["date"], "from": m["from"], "kind": m["kind"],
+                         "len": m.get("len", 0)})
     for d in export_dirs:
         for sub, kind in (("voice_messages", "voice"), ("round_video_messages", "round"), ("video_messages", "round")):
             root = os.path.realpath(d)
@@ -147,6 +148,9 @@ def _work(job):
         r["text"] = " ".join(t.strip() for t in texts if t and t.strip())
     r["secs"] = round(time.time() - t0, 1)
     r["t"] = round(time.time(), 1)
+    # Telegram's own length says how much audio there should be: a cut-off file still gives some text
+    if job.get("len") and r["dur"] < job["len"] * 0.8 - 1:
+        r["partial"] = True
     return r
 
 
@@ -159,7 +163,7 @@ def transcribe(jobs, out_path, workers=3, threads=4, model="gigaam-v2-rnnt", mod
     print(f"to do {len(todo)}, already done {len(done)}", flush=True)
     if not todo:
         return
-    t0, audio, n, failed = time.time(), 0.0, 0, 0
+    t0, audio, n, failed, cut = time.time(), 0.0, 0, 0, 0
     err_path = os.path.join(os.path.dirname(out_path), "errors.jsonl")
     with Pool(workers, initializer=_init, initargs=(model, model_path, threads, quant)) as pool, open(
         out_path, "a", encoding="utf-8"
@@ -174,10 +178,16 @@ def transcribe(jobs, out_path, workers=3, threads=4, model="gigaam-v2-rnnt", mod
                 out.write(json.dumps(r, ensure_ascii=False) + "\n")
                 out.flush()
                 audio += r["dur"]
+                if r.get("partial"):  # keep the text, but let a complete copy from another export win next time
+                    cut += 1
+                    err.write(json.dumps({k: r[k] for k in ("file", "fid", "date", "from", "kind", "dur", "len")}
+                                         | {"error": "file is cut off"}, ensure_ascii=False) + "\n")
+                    err.flush()
             if n % 50 == 0 or n == len(todo):
                 el = time.time() - t0
                 print(f"{n}/{len(todo)}: {audio / 3600:.2f} h of audio in {el / 60:.1f} min, {audio / max(el, 1):.1f}x realtime"
-                      + (f", {failed} unreadable (see errors.jsonl)" if failed else ""), flush=True)
+                      + (f", {failed} unreadable" if failed else "") + (f", {cut} cut off" if cut else "")
+                      + (" (see errors.jsonl)" if failed or cut else ""), flush=True)
 
 
 if __name__ == "__main__":

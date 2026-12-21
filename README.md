@@ -55,7 +55,8 @@ Other commands: `tgvt parse` (only read the export), `tgvt dashboard --out DIR` 
 - `messages.jsonl`: every message: `date`, `from`, `text`, `media`, `kind` (`voice`, `round` or empty).
 - `jobs.jsonl`: audio files to transcribe.
 - `transcripts.jsonl`: one line per file: `file`, `date`, `from`, `kind`, `dur` (seconds), `text`.
-- `errors.jsonl`: files ffmpeg could not read; they are tried again on the next run.
+- `errors.jsonl`: files ffmpeg could not read (tried again on the next run) and files shorter than Telegram says (their text is kept, but a complete copy from another export is preferred next time).
+- `chat.html.bak`, `chat.txt.bak`: the previous version of the results.
 - `meta.json`: the model and the chat. One output folder holds one chat and one model; use another `--out` to try a different model or chat (adding a newer export of the same chat is fine).
 - `chat.html`, `chat.txt`: the chat with transcripts inline.
 

@@ -8,7 +8,7 @@ import os
 import sys
 
 from . import __version__
-from .asr import jobs_from, transcribe
+from .asr import fid, jobs_from, transcribe
 from .export import chat_title, read_export
 from .render import load_jsonl, merge, write_html, write_txt
 
@@ -35,13 +35,14 @@ def _has_transcripts(out):
 
 
 def _failed(out):
-    """Files ffmpeg could not read on earlier runs (errors.jsonl)."""
+    """{(file, fid)} that ffmpeg could not read or that were cut off on earlier runs (errors.jsonl)."""
     bad = set()
     try:
         with open(os.path.join(out, "errors.jsonl"), encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
-                    bad.add(json.loads(line)["file"])
+                    r = json.loads(line)
+                    bad.add((r["file"], r.get("fid", "")))
                 except (ValueError, KeyError):
                     pass
     except OSError:
@@ -62,7 +63,7 @@ def _prepare(exports, out, check=None):
     if old is not None and old != chat and _has_transcripts(out):
         sys.exit(f"{out} already holds transcripts of the chat {old!r}; use another --out for {chat!r}")
     failed = _failed(out)
-    usable = lambda m: bool(m["file"]) and os.path.exists(m["file"]) and m["file"] not in failed
+    usable = lambda m: bool(m["file"]) and os.path.exists(m["file"]) and (m["file"], fid(m["file"])) not in failed
     by_key, plain, dupes = {}, [], set()
     for e in exports:
         part = read_export(e)
@@ -114,6 +115,8 @@ def _render(out, title):
     if not os.path.exists(os.path.join(out, "messages.jsonl")):
         sys.exit(f"no messages.jsonl in {out}: run 'tgvt run' or 'tgvt parse' first")
     messages = load_jsonl(os.path.join(out, "messages.jsonl"), strict=True)
+    if not messages:
+        sys.exit(f"messages.jsonl in {out} is empty: run 'tgvt parse' again")
     rows = merge(messages, load_jsonl(os.path.join(out, "transcripts.jsonl")))
     write_txt(rows, os.path.join(out, "chat.txt"))
     write_html(rows, os.path.join(out, "chat.html"), title)

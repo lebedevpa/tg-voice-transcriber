@@ -25,6 +25,12 @@ def iso_date(title):
     return f"{y}-{mo}-{d}T{h}:{mi}:{s}{tz}"
 
 
+def seconds(text):
+    """'00:12' or '1:02:03' -> seconds; 0 when it is something else ('Video message', a size)."""
+    m = re.fullmatch(r"(?:(\d+):)?(\d{1,2}):(\d\d)", text.strip())
+    return int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3]) if m else 0
+
+
 class _Parser(HTMLParser):
     VOID = {"br", "img", "input", "meta", "link", "hr", "source"}
 
@@ -42,7 +48,7 @@ class _Parser(HTMLParser):
             return
         self.stack.append((tag, cls))
         if tag == "div" and cls.startswith("message default"):
-            self.cur = {"id": a.get("id", ""), "date": "", "from": "", "text": "", "media": "", "fwd": False}
+            self.cur = {"id": a.get("id", ""), "date": "", "from": "", "text": "", "media": "", "len": 0, "fwd": False}
             self.msgs.append(self.cur)
         if self.cur is None:
             return
@@ -53,6 +59,8 @@ class _Parser(HTMLParser):
             self.cap, self.buf, self.capd = "from", [], len(self.stack)
         elif tag == "div" and cls.strip() == "text" and not nested:
             self.cap, self.buf, self.capd = "text", [], len(self.stack)
+        elif tag == "div" and cls.strip() == "status details" and self.cur["media"] and not self.cur["len"]:
+            self.cap, self.buf, self.capd = "len", [], len(self.stack)
         elif tag == "div" and "forwarded body" in cls:
             self.cur["fwd"] = True
         elif tag == "a" and MEDIA_RE.match(a.get("href", "")) and not self.cur["media"]:
@@ -63,7 +71,9 @@ class _Parser(HTMLParser):
             return
         if self.cap and len(self.stack) == self.capd:
             t = "".join(self.buf).strip()
-            if self.cap == "from":
+            if self.cap == "len":
+                self.cur["len"] = seconds(t)
+            elif self.cap == "from":
                 self.cur["from"] = t.split("\n")[0].strip()
             else:
                 self.cur["text"] = t

@@ -19,6 +19,10 @@ FIXTURE = os.path.join(HERE, "fixture_export")
 
 
 class ExportTest(unittest.TestCase):
+    def test_seconds(self):
+        from tgvt.export import seconds
+        self.assertEqual([seconds(x) for x in ("00:07", "1:02:03", "Video message", "")], [7, 3723, 0, 0])
+
     def test_iso_date(self):
         self.assertEqual(iso_date("16.12.2026 15:10:09 UTC+02:00"), "2026-12-16T15:10:09+02:00")
         self.assertEqual(iso_date("garbage"), "")
@@ -29,6 +33,8 @@ class ExportTest(unittest.TestCase):
         self.assertEqual([m["from"] for m in msgs], ["Alice", "Alice", "Bob", "Bob"])
         self.assertEqual(msgs[0]["text"], "Good morning!\nHow are you?")
         self.assertEqual(msgs[1]["kind"], "voice")
+        self.assertEqual(msgs[1]["len"], 7)
+        self.assertEqual(msgs[3]["len"], 0)  # the fixture's round video has no length
         self.assertTrue(msgs[2]["fwd"])
         self.assertEqual(msgs[2]["text"], "")  # forwarded body is not the sender's own text
         self.assertEqual(msgs[3]["kind"], "round")
@@ -74,6 +80,8 @@ class RenderTest(unittest.TestCase):
             self.assertIn("[round video, not transcribed]", txt)
             html = _read(os.path.join(tmp, "chat.html"))
             self.assertNotIn("</script> title", html)
+            write_txt(rows, os.path.join(tmp, "chat.txt"))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "chat.txt.bak")))  # the previous version is kept
         finally:
             shutil.rmtree(tmp)
 
