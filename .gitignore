@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+tgvt-out/
+dist/
+*.egg-info/

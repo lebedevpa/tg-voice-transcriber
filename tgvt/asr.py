@@ -1,0 +1,128 @@
+"""Batch speech recognition of voice messages and round videos, local and resumable."""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from multiprocessing import Pool
+
+import numpy as np
+
+SR = 16000
+AUDIO_EXT = re.compile(r"\.(ogg|oga|opus|mp4|m4a|mp3|wav)$", re.I)
+NAME_DATE = re.compile(r"@(\d\d)-(\d\d)-(\d{4})_(\d\d)-(\d\d)-(\d\d)")
+
+_model = None
+
+
+def jobs_from(messages, export_dirs):
+    """Audio jobs: every voice/round message found on disk, plus stray audio files in those folders."""
+    jobs, seen = [], set()
+    for m in messages:
+        if m["kind"] and m["file"] and m["file"] not in seen and os.path.exists(m["file"]):
+            seen.add(m["file"])
+            jobs.append({"file": m["file"], "date": m["date"], "from": m["from"], "kind": m["kind"]})
+    for d in export_dirs:
+        for sub, kind in (("voice_messages", "voice"), ("round_video_messages", "round"), ("video_messages", "round")):
+            folder = os.path.join(os.path.abspath(d), sub)
+            if not os.path.isdir(folder):
+                continue
+            for name in os.listdir(folder):
+                path = os.path.join(folder, name)
+                if path in seen or name.endswith("_thumb.jpg") or not AUDIO_EXT.search(name):
+                    continue
+                seen.add(path)
+                m = NAME_DATE.search(name)
+                date = f"{m[3]}-{m[2]}-{m[1]}T{m[4]}:{m[5]}:{m[6]}" if m else ""
+                jobs.append({"file": path, "date": date, "from": "", "kind": kind})
+    return jobs
+
+
+def load_done(path):
+    done = set()
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    done.add(json.loads(line)["file"])
+                except (ValueError, KeyError):
+                    pass
+    return done
+
+
+def _init(model_name, model_path, threads, quant):
+    global _model
+    import onnx_asr
+    import onnxruntime as ort
+
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = threads
+    so.inter_op_num_threads = 1
+    # Arenas keep freed buffers per process; with several workers they ate ~3 GB each on long files.
+    so.enable_cpu_mem_arena = False
+    so.enable_mem_pattern = False
+    _model = onnx_asr.load_model(model_name, model_path or None, sess_options=so, quantization=quant or None)
+
+
+def _decode(path):
+    raw = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "quiet", "-i", path, "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
+        capture_output=True,
+    ).stdout
+    return np.frombuffer(raw[: len(raw) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768
+
+
+def pieces(a, max_s=30, min_s=15):
+    """Split long audio at the quietest 100 ms between min_s and max_s, so models with a length limit keep working."""
+    out, start, n, win = [], 0, len(a), SR // 10
+    while n - start > max_s * SR:
+        seg = np.abs(a[start + min_s * SR : start + max_s * SR])
+        k = len(seg) // win
+        energy = seg[: k * win].reshape(k, win).mean(1)
+        cut = start + min_s * SR + int(energy.argmin()) * win + win // 2
+        out.append(a[start:cut])
+        start = cut
+    out.append(a[start:])
+    return [p for p in out if len(p) > SR // 4]
+
+
+def _work(job):
+    t0 = time.time()
+    a = _decode(job["file"])
+    r = dict(job, dur=round(len(a) / SR, 1), text="")
+    if len(a) >= SR // 2:
+        texts = _model.recognize(pieces(a), sample_rate=SR)
+        if isinstance(texts, str):
+            texts = [texts]
+        r["text"] = " ".join(t.strip() for t in texts if t and t.strip())
+    r["secs"] = round(time.time() - t0, 1)
+    r["t"] = round(time.time(), 1)
+    return r
+
+
+def transcribe(jobs, out_path, workers=3, threads=4, model="gigaam-v2-rnnt", model_path="", quant="int8", limit=0):
+    """Transcribe jobs newest first into out_path (JSON lines), skipping files already there."""
+    done = load_done(out_path)
+    todo = sorted((j for j in jobs if j["file"] not in done), key=lambda j: j["date"], reverse=True)
+    if limit:
+        todo = todo[:limit]
+    print(f"to do {len(todo)}, already done {len(done)}", flush=True)
+    if not todo:
+        return
+    t0, audio, n = time.time(), 0.0, 0
+    with Pool(workers, initializer=_init, initargs=(model, model_path, threads, quant)) as pool, open(
+        out_path, "a", encoding="utf-8"
+    ) as out:
+        for r in pool.imap_unordered(_work, todo, chunksize=2):
+            out.write(json.dumps(r, ensure_ascii=False) + "\n")
+            out.flush()
+            n += 1
+            audio += r["dur"]
+            if n % 50 == 0 or n == len(todo):
+                el = time.time() - t0
+                print(f"{n}/{len(todo)}: {audio / 3600:.2f} h of audio in {el / 60:.1f} min, {audio / max(el, 1):.1f}x realtime", flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit("use: python -m tgvt")

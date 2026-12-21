@@ -1,0 +1,82 @@
+import os
+import shutil
+import tempfile
+import unittest
+
+import numpy as np
+
+from tgvt.asr import SR, jobs_from, pieces
+from tgvt.export import iso_date, read_export
+from tgvt.render import merge, write_html, write_txt
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXTURE = os.path.join(HERE, "fixture_export")
+
+
+class ExportTest(unittest.TestCase):
+    def test_iso_date(self):
+        self.assertEqual(iso_date("16.12.2026 15:10:09 UTC+02:00"), "2026-12-16T15:10:09+02:00")
+        self.assertEqual(iso_date("garbage"), "")
+
+    def test_read_export(self):
+        msgs = read_export(FIXTURE)
+        self.assertEqual(len(msgs), 4)
+        self.assertEqual([m["from"] for m in msgs], ["Alice", "Alice", "Bob", "Bob"])
+        self.assertEqual(msgs[0]["text"], "Good morning!\nHow are you?")
+        self.assertEqual(msgs[1]["kind"], "voice")
+        self.assertTrue(msgs[2]["fwd"])
+        self.assertEqual(msgs[2]["text"], "")  # forwarded body is not the sender's own text
+        self.assertEqual(msgs[3]["kind"], "round")
+        self.assertEqual(msgs[3]["date"], "2026-01-02T10:01:05+02:00")
+
+
+class JobsTest(unittest.TestCase):
+    def test_jobs_need_files_on_disk(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            exp = os.path.join(tmp, "export")
+            shutil.copytree(FIXTURE, exp)
+            open(os.path.join(exp, "voice_messages", "audio_1@02-01-2026_09-16-10.ogg"), "wb").close()
+            open(os.path.join(exp, "voice_messages", "audio_9@03-01-2026_08-00-00.ogg"), "wb").close()  # not in html
+            jobs = jobs_from(read_export(exp), [exp])
+            self.assertEqual(len(jobs), 2)
+            self.assertEqual(jobs[0]["from"], "Alice")
+            self.assertEqual(jobs[1]["date"], "2026-01-03T08:00:00")
+        finally:
+            shutil.rmtree(tmp)
+
+
+class PiecesTest(unittest.TestCase):
+    def test_long_audio_is_split_below_limit(self):
+        a = np.random.default_rng(0).normal(0, 0.1, SR * 95).astype(np.float32)
+        a[SR * 40 : SR * 40 + SR // 2] = 0  # a pause to cut at
+        ps = pieces(a)
+        self.assertTrue(all(len(p) <= 30 * SR for p in ps))
+        self.assertGreaterEqual(sum(len(p) for p in ps), len(a) - SR // 4 * len(ps))
+
+
+class RenderTest(unittest.TestCase):
+    def test_txt_and_html(self):
+        msgs = read_export(FIXTURE)
+        tr = [{"file": msgs[1]["file"], "text": "hello there", "dur": 7.0}]
+        rows = merge(msgs, tr)
+        tmp = tempfile.mkdtemp()
+        try:
+            write_txt(rows, os.path.join(tmp, "chat.txt"))
+            write_html(rows, os.path.join(tmp, "chat.html"), "Test </script> title")
+            txt = _read(os.path.join(tmp, "chat.txt"))
+            self.assertIn("[voice 0:07] hello there", txt)
+            self.assertIn("[round video, not transcribed]", txt)
+            html = _read(os.path.join(tmp, "chat.html"))
+            self.assertNotIn("</script> title", html)
+        finally:
+            shutil.rmtree(tmp)
+
+
+if __name__ == "__main__":
+    unittest.main()
