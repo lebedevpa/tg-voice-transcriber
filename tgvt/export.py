@@ -83,13 +83,14 @@ def read_export(export_dir):
     Messages that Telegram joins under one header inherit the sender.
     """
     export_dir = os.path.abspath(os.path.expanduser(export_dir))
-    pages = sorted(glob.glob(os.path.join(export_dir, "messages*.html")), key=_page_no)
+    pages = sorted(glob.glob(os.path.join(glob.escape(export_dir), "messages*.html")), key=_page_no)
     if not pages:
         raise SystemExit(f"no messages*.html in {export_dir}: is this a Telegram Desktop HTML export?")
     p = _Parser()
     for page in pages:
         with open(page, encoding="utf-8") as f:
             p.feed(f.read())
+    root = os.path.realpath(export_dir)
     last = ""
     for m in p.msgs:
         if m["from"]:
@@ -99,5 +100,14 @@ def read_export(export_dir):
         m["text"] = re.sub(r"[ \t]+", " ", m["text"])
         folder = m["media"].split("/", 1)[0] if m["media"] else ""
         m["kind"] = AUDIO_KINDS.get(folder, "")
-        m["file"] = os.path.join(export_dir, m["media"]) if m["media"] else ""
+        m["file"] = inside(root, m["media"]) if m["media"] else ""
+        if not m["file"]:
+            m["kind"] = ""
     return p.msgs
+
+
+def inside(root, rel):
+    """Absolute path of rel under root, or '' if it points outside (../, absolute paths, symlinks out)."""
+    path = os.path.normpath(os.path.join(root, rel))
+    real = os.path.realpath(path)
+    return path if real == root or real.startswith(root + os.sep) else ""

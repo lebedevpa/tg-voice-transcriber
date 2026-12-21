@@ -80,3 +80,36 @@ class RenderTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SafetyTest(unittest.TestCase):
+    def test_inside_blocks_escape(self):
+        from tgvt.export import inside
+        root = os.path.realpath(FIXTURE)
+        self.assertTrue(inside(root, "voice_messages/a.ogg").startswith(root))
+        self.assertEqual(inside(root, "voice_messages/../../../etc/passwd"), "")
+        self.assertEqual(inside(root, "/etc/passwd"), "")
+
+    def test_placeholder_in_message_is_not_substituted(self):
+        msgs = read_export(FIXTURE)
+        msgs[0]["text"] = "__ROWS__ and __FROM__"
+        tmp = tempfile.mkdtemp()
+        try:
+            write_html(merge(msgs, []), os.path.join(tmp, "c.html"), "__ROWS__")
+            html = _read(os.path.join(tmp, "c.html"))
+            self.assertEqual(html.count("const F=["), 1)
+            self.assertIn("__ROWS__ and __FROM__", html)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_repair_cuts_half_line(self):
+        from tgvt.asr import load_done
+        tmp = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmp, "t.jsonl")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('{"file": "a"}\n{"file": "b"')
+            self.assertEqual(load_done(p), {"a"})
+            self.assertEqual(_read(p), '{"file": "a"}\n')
+        finally:
+            shutil.rmtree(tmp)

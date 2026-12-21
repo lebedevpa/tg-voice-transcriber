@@ -5,9 +5,9 @@ Turn every voice message and round video ("video note") in a Telegram chat into 
 [Русская версия ниже](#по-русски)
 
 - Works on a **Telegram Desktop export** (HTML), so it can process years of history at once, including round videos.
-- Speech recognition runs locally with [onnx-asr](https://github.com/istupakov/onnx-asr). Default model: **GigaAM v2** (Russian). Nothing is uploaded anywhere.
+- Speech recognition runs locally with [onnx-asr](https://github.com/istupakov/onnx-asr). Default model: **GigaAM v2** (Russian). Your audio and text are never uploaded; the only download is the model on the first run, and ONNX Runtime usage telemetry is switched off.
 - Every transcript keeps its date and sender, taken from the export.
-- A live progress page on `127.0.0.1` shows files done, speed, time left and the latest transcripts.
+- A live progress page on `127.0.0.1` (at a random address it prints, so other users of the computer cannot open it) shows files done, speed, time left and the latest transcripts.
 - Resumable: stop with Ctrl+C, run the same command again, it continues where it stopped. Newest messages go first.
 - Output: `chat.html` (search, filter by sender, "voice only", month list), `chat.txt` (one line per message, handy for grep or for an LLM), and `transcripts.jsonl`.
 
@@ -29,7 +29,7 @@ cd tg-voice-transcriber
 uv run tgvt run "$HOME/Downloads/Telegram Desktop/ChatExport_2026-01-01" --out ~/chat-text
 ```
 
-Open http://127.0.0.1:8795/ to watch the progress. The model (a few hundred MB) is downloaded once from Hugging Face on the first run. When it finishes, open `~/chat-text/chat.html`.
+Open the progress link it prints (`http://127.0.0.1:8795/<random>/`). The model (a few hundred MB) is downloaded once from Hugging Face on the first run. When it finishes, open `~/chat-text/chat.html`.
 
 Without uv: `python -m venv .venv && .venv/bin/pip install . && .venv/bin/tgvt run ...`
 
@@ -55,15 +55,19 @@ Other commands: `tgvt parse` (only read the export), `tgvt dashboard --out DIR` 
 - `messages.jsonl`: every message: `date`, `from`, `text`, `media`, `kind` (`voice`, `round` or empty).
 - `jobs.jsonl`: audio files to transcribe.
 - `transcripts.jsonl`: one line per file: `file`, `date`, `from`, `kind`, `dur` (seconds), `text`.
+- `errors.jsonl`: files ffmpeg could not read; they are tried again on the next run.
+- `meta.json`: the model used. One output folder holds transcripts of one model; use another `--out` to try a different model.
 - `chat.html`, `chat.txt`: the chat with transcripts inline.
 
-Your chat stays on your disk. Keep the output folder private: it contains the full conversation.
+Your chat stays on your disk. The output folder is created readable only by you; keep it private, it contains the conversation.
 
 ## Notes
 
 - Long messages are cut at the quietest moment into pieces of 15-30 s, because the GigaAM model has a length limit (about 200 s).
 - Round videos named `video (N).mp4` carry no date in the file name; the date comes from the HTML. Audio files that are on disk but not in the HTML are still transcribed, with the date from the file name if it has one.
 - Only the HTML export format is supported for now.
+- Forwarded messages appear as `[forwarded]` without the original text, and service messages (pins, calls, joins) are skipped.
+- Overlapping exports of the same chat are merged by message id, so nothing is counted twice.
 
 ## Tests
 
@@ -101,7 +105,7 @@ cd tg-voice-transcriber
 uv run tgvt run "$HOME/Downloads/Telegram Desktop/ChatExport_2026-01-01" --out ~/chat-text
 ```
 
-3. Прогресс на http://127.0.0.1:8795/. При первом запуске модель (несколько сотен МБ) скачается с Hugging Face один раз. В конце открой `~/chat-text/chat.html`.
+3. Прогресс по ссылке, которую напечатает команда (`http://127.0.0.1:8795/<случайный адрес>/`). При первом запуске модель (несколько сотен МБ) скачается с Hugging Face один раз. В конце открой `~/chat-text/chat.html`.
 
 Для пробы добавь `--limit 20`: расшифрует только 20 самых свежих файлов. Остальные параметры в таблице выше.
 

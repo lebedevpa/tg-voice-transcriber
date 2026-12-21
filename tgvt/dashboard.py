@@ -1,6 +1,7 @@
 """Live progress page on 127.0.0.1 while transcription runs (stdlib only)."""
 import json
 import os
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,12 +33,12 @@ class Progress:
     def _read_new(self):
         if not os.path.exists(self.tr_path):
             return
-        with open(self.tr_path, encoding="utf-8") as f:
+        with open(self.tr_path, "rb") as f:  # bytes: offsets stay exact on every OS
             f.seek(self.off)
             for line in f:
-                if not line.endswith("\n"):
+                if not line.endswith(b"\n"):
                     break
-                self.off += len(line.encode("utf-8"))
+                self.off += len(line)
                 try:
                     r = json.loads(line)
                 except ValueError:
@@ -116,7 +117,7 @@ h1{font-size:22px;margin:0 0 4px}.sub{color:var(--sub);font-size:13px}
 <script>
 const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const hm=m=>m==null?"measuring…":(m>=60?Math.floor(m/60)+" h "+(m%60)+" min":m+" min");
-async function tick(){try{const d=await (await fetch("/api")).json();
+async function tick(){try{const d=await (await fetch("api")).json();
  $("st").innerHTML=`<span class="dot ${d.running?"on":""}"></span>${d.running?"transcribing":(d.total&&d.done>=d.total?"finished":"not running")}`;
  $("files").textContent=`${d.done.toLocaleString()} / ${d.total.toLocaleString()}`;
  $("pbar").style.width=(100*d.done/Math.max(d.total,1)).toFixed(1)+"%";
@@ -132,16 +133,22 @@ tick(); setInterval(tick,5000);
 
 def serve(out_dir, port=8795, background=False):
     prog = Progress(out_dir)
+    # The page shows bits of private transcripts: a random path keeps other users of this computer out.
+    base = f"/{secrets.token_urlsafe(9)}/"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_GET(self):
-            if self.path.startswith("/api"):
+            path = self.path.split("?", 1)[0]
+            if path == base + "api":
                 body, ct = json.dumps(prog.status(), ensure_ascii=False).encode(), "application/json; charset=utf-8"
-            else:
+            elif path == base:
                 body, ct = PAGE.encode(), "text/html; charset=utf-8"
+            else:
+                self.send_error(404)
+                return
             self.send_response(200)
             self.send_header("Content-Type", ct)
             self.send_header("Cache-Control", "no-store")
@@ -150,7 +157,7 @@ def serve(out_dir, port=8795, background=False):
             self.wfile.write(body)
 
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"progress page: http://127.0.0.1:{port}/", flush=True)
+    print(f"progress page: http://127.0.0.1:{port}{base}", flush=True)
     if background:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         return httpd

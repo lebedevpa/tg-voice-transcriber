@@ -13,14 +13,26 @@ from .export import read_export
 from .render import load_jsonl, merge, write_html, write_txt
 
 
+def _private_dir(out):
+    os.makedirs(out, mode=0o700, exist_ok=True)  # transcripts are the whole conversation
+    try:
+        os.chmod(out, 0o700)
+    except OSError:
+        pass
+
+
 def _prepare(exports, out):
-    os.makedirs(out, exist_ok=True)
+    _private_dir(out)
     exports = [os.path.abspath(os.path.expanduser(e)) for e in exports]
-    messages = []
+    messages, seen = [], set()
     for e in exports:
         part = read_export(e)
         print(f"{e}: {len(part)} messages", flush=True)
-        messages += part
+        for m in part:  # overlapping exports of one chat share message ids
+            if m["id"] and m["id"] in seen:
+                continue
+            seen.add(m["id"])
+            messages.append(m)
     messages.sort(key=lambda m: m["date"])
     with open(os.path.join(out, "messages.jsonl"), "w", encoding="utf-8") as f:
         for m in messages:
@@ -34,7 +46,22 @@ def _prepare(exports, out):
     return messages, jobs
 
 
+def _check_model(out, model, quant):
+    """Refuse to mix transcripts of different models in one output folder."""
+    meta_path = os.path.join(out, "meta.json")
+    meta = {"model": model, "quant": quant}
+    if os.path.exists(meta_path):
+        with open(meta_path, encoding="utf-8") as f:
+            old = json.load(f)
+        if old != meta and os.path.exists(os.path.join(out, "transcripts.jsonl")):
+            sys.exit(f"{out} already has transcripts made with {old}; use another --out for {meta}")
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+
+
 def _render(out, title):
+    if not os.path.exists(os.path.join(out, "messages.jsonl")):
+        sys.exit(f"no messages.jsonl in {out}: run 'tgvt run' or 'tgvt parse' first")
     messages = load_jsonl(os.path.join(out, "messages.jsonl"))
     rows = merge(messages, load_jsonl(os.path.join(out, "transcripts.jsonl")))
     write_txt(rows, os.path.join(out, "chat.txt"))
@@ -83,6 +110,8 @@ def main(argv=None):
     elif a.cmd == "render":
         _render(out, a.title)
     elif a.cmd == "run":
+        _private_dir(out)
+        _check_model(out, a.model, "" if a.quant == "none" else a.quant)
         _, jobs = _prepare(a.exports, out)
         if a.port:
             from .dashboard import serve

@@ -14,23 +14,26 @@ AUDIO_EXT = re.compile(r"\.(ogg|oga|opus|mp4|m4a|mp3|wav)$", re.I)
 NAME_DATE = re.compile(r"@(\d\d)-(\d\d)-(\d{4})_(\d\d)-(\d\d)-(\d\d)")
 
 _model = None
+_init_error = None
 
 
 def jobs_from(messages, export_dirs):
     """Audio jobs: every voice/round message found on disk, plus stray audio files in those folders."""
     jobs, seen = [], set()
+    from .export import inside
     for m in messages:
         if m["kind"] and m["file"] and m["file"] not in seen and os.path.exists(m["file"]):
             seen.add(m["file"])
             jobs.append({"file": m["file"], "date": m["date"], "from": m["from"], "kind": m["kind"]})
     for d in export_dirs:
         for sub, kind in (("voice_messages", "voice"), ("round_video_messages", "round"), ("video_messages", "round")):
-            folder = os.path.join(os.path.abspath(d), sub)
+            root = os.path.realpath(d)
+            folder = os.path.join(root, sub)
             if not os.path.isdir(folder):
                 continue
             for name in os.listdir(folder):
-                path = os.path.join(folder, name)
-                if path in seen or name.endswith("_thumb.jpg") or not AUDIO_EXT.search(name):
+                path = inside(root, os.path.join(sub, name))
+                if not path or path in seen or name.endswith("_thumb.jpg") or not AUDIO_EXT.search(name):
                     continue
                 seen.add(path)
                 m = NAME_DATE.search(name)
@@ -39,7 +42,18 @@ def jobs_from(messages, export_dirs):
     return jobs
 
 
+def repair(path):
+    """Cut a half-written last line (left by a crash or power loss) so appending stays valid JSON lines."""
+    if not os.path.exists(path):
+        return
+    with open(path, "rb+") as f:
+        data = f.read()
+        if data and not data.endswith(b"\n"):
+            f.truncate(data.rfind(b"\n") + 1)
+
+
 def load_done(path):
+    repair(path)
     done = set()
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
@@ -52,10 +66,19 @@ def load_done(path):
 
 
 def _init(model_name, model_path, threads, quant):
+    global _model, _init_error
+    try:
+        _load(model_name, model_path, threads, quant)
+    except Exception as e:  # reported by the first job, so the run stops instead of respawning workers forever
+        _init_error = f"model {model_name!r} did not load: {e}"
+
+
+def _load(model_name, model_path, threads, quant):
     global _model
     import onnx_asr
     import onnxruntime as ort
 
+    ort.disable_telemetry_events()  # official Windows builds report usage events unless told not to
     so = ort.SessionOptions()
     so.intra_op_num_threads = threads
     so.inter_op_num_threads = 1
@@ -66,10 +89,14 @@ def _init(model_name, model_path, threads, quant):
 
 
 def _decode(path):
-    raw = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "quiet", "-i", path, "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
+    """Audio as float32 mono 16 kHz, or None when ffmpeg fails."""
+    p = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
         capture_output=True,
-    ).stdout
+    )
+    if p.returncode != 0:
+        return None
+    raw = p.stdout
     return np.frombuffer(raw[: len(raw) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768
 
 
@@ -88,8 +115,12 @@ def pieces(a, max_s=30, min_s=15):
 
 
 def _work(job):
+    if _init_error:
+        raise RuntimeError(_init_error)
     t0 = time.time()
     a = _decode(job["file"])
+    if a is None:
+        return dict(job, error="ffmpeg could not read the file", t=round(time.time(), 1))
     r = dict(job, dur=round(len(a) / SR, 1), text="")
     if len(a) >= SR // 2:
         texts = _model.recognize(pieces(a), sample_rate=SR)
@@ -110,18 +141,25 @@ def transcribe(jobs, out_path, workers=3, threads=4, model="gigaam-v2-rnnt", mod
     print(f"to do {len(todo)}, already done {len(done)}", flush=True)
     if not todo:
         return
-    t0, audio, n = time.time(), 0.0, 0
+    t0, audio, n, failed = time.time(), 0.0, 0, 0
+    err_path = os.path.join(os.path.dirname(out_path), "errors.jsonl")
     with Pool(workers, initializer=_init, initargs=(model, model_path, threads, quant)) as pool, open(
         out_path, "a", encoding="utf-8"
-    ) as out:
+    ) as out, open(err_path, "a", encoding="utf-8") as err:
         for r in pool.imap_unordered(_work, todo, chunksize=2):
-            out.write(json.dumps(r, ensure_ascii=False) + "\n")
-            out.flush()
             n += 1
-            audio += r["dur"]
+            if "error" in r:  # not marked done: the next run tries again
+                failed += 1
+                err.write(json.dumps(r, ensure_ascii=False) + "\n")
+                err.flush()
+            else:
+                out.write(json.dumps(r, ensure_ascii=False) + "\n")
+                out.flush()
+                audio += r["dur"]
             if n % 50 == 0 or n == len(todo):
                 el = time.time() - t0
-                print(f"{n}/{len(todo)}: {audio / 3600:.2f} h of audio in {el / 60:.1f} min, {audio / max(el, 1):.1f}x realtime", flush=True)
+                print(f"{n}/{len(todo)}: {audio / 3600:.2f} h of audio in {el / 60:.1f} min, {audio / max(el, 1):.1f}x realtime"
+                      + (f", {failed} unreadable (see errors.jsonl)" if failed else ""), flush=True)
 
 
 if __name__ == "__main__":

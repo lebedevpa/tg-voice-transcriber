@@ -1,6 +1,7 @@
 """Write the chat with transcripts: chat.txt (plain, good for search and LLMs) and chat.html (browsable)."""
 import json
 import os
+import re
 
 KIND_LABEL = {"voice": "voice", "round": "round video"}
 
@@ -100,8 +101,11 @@ def write_html(rows, path, title="Telegram chat"):
         if r["fwd"]:
             text = ("[forwarded] " + text).strip()
         data.append([r["date"], idx[r["from"]], text, r["kind"], r["asr"], r["dur"]])
-    dump = lambda o: json.dumps(o, ensure_ascii=False).replace("</", "<\\/")
-    html = PAGE.replace("__TITLE__", title.replace("<", "&lt;")).replace("__FROM__", dump(names)).replace("__ROWS__", dump(data))
+    dump = lambda o: json.dumps(o, ensure_ascii=False).replace("<", "\\u003c")
+    safe_title = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    values = {"__TITLE__": safe_title, "__FROM__": dump(names), "__ROWS__": dump(data)}
+    # One pass, so a sender or message that contains a placeholder name is not substituted again.
+    html = re.sub(r"__(TITLE|FROM|ROWS)__", lambda m: values[m.group(0)], PAGE)
     with open(path, "w", encoding="utf-8") as f:
         f.write(html)
 
@@ -109,5 +113,11 @@ def write_html(rows, path, title="Telegram chat"):
 def load_jsonl(path):
     if not os.path.exists(path):
         return []
+    rows = []
     with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+        for line in f:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:  # a half-written line after a crash
+                pass
+    return rows
