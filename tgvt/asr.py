@@ -17,6 +17,16 @@ _model = None
 _init_error = None
 
 
+def fid(path):
+    """Identity of a file's content: size and modification time. A re-export into the same folder
+    reuses names like 'video (12).mp4' for other messages, so the name alone is not enough."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return ""
+    return f"{st.st_size}:{int(st.st_mtime)}"
+
+
 def jobs_from(messages, export_dirs, skip=()):
     """Audio jobs: every voice/round message found on disk, plus stray audio files in those folders.
     skip: files of duplicate messages from overlapping exports (already covered by another copy)."""
@@ -25,7 +35,7 @@ def jobs_from(messages, export_dirs, skip=()):
     for m in messages:
         if m["kind"] and m["file"] and m["file"] not in seen and os.path.exists(m["file"]):
             seen.add(m["file"])
-            jobs.append({"file": m["file"], "date": m["date"], "from": m["from"], "kind": m["kind"]})
+            jobs.append({"file": m["file"], "fid": fid(m["file"]), "date": m["date"], "from": m["from"], "kind": m["kind"]})
     for d in export_dirs:
         for sub, kind in (("voice_messages", "voice"), ("round_video_messages", "round"), ("video_messages", "round")):
             root = os.path.realpath(d)
@@ -39,7 +49,7 @@ def jobs_from(messages, export_dirs, skip=()):
                 seen.add(path)
                 m = NAME_DATE.search(name)
                 date = f"{m[3]}-{m[2]}-{m[1]}T{m[4]}:{m[5]}:{m[6]}" if m else ""
-                jobs.append({"file": path, "date": date, "from": "", "kind": kind})
+                jobs.append({"file": path, "fid": fid(path), "date": date, "from": "", "kind": kind})
     return jobs
 
 
@@ -59,13 +69,15 @@ def repair(path):
 
 
 def load_done(path):
+    """{(file, fid)} of finished transcripts."""
     repair(path)
     done = set()
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
-                    done.add(json.loads(line)["file"])
+                    r = json.loads(line)
+                    done.add((r["file"], r.get("fid", "")))
                 except (ValueError, KeyError):
                     pass
     return done
@@ -141,7 +153,7 @@ def _work(job):
 def transcribe(jobs, out_path, workers=3, threads=4, model="gigaam-v2-rnnt", model_path="", quant="int8", limit=0):
     """Transcribe jobs newest first into out_path (JSON lines), skipping files already there."""
     done = load_done(out_path)
-    todo = sorted((j for j in jobs if j["file"] not in done), key=lambda j: j["date"], reverse=True)
+    todo = sorted((j for j in jobs if (j["file"], j.get("fid", "")) not in done), key=lambda j: j["date"], reverse=True)
     if limit:
         todo = todo[:limit]
     print(f"to do {len(todo)}, already done {len(done)}", flush=True)

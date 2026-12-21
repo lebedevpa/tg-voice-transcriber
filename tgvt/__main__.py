@@ -34,7 +34,24 @@ def _has_transcripts(out):
     return os.path.exists(tr) and os.path.getsize(tr) > 0
 
 
-def _prepare(exports, out):
+def _failed(out):
+    """Files ffmpeg could not read on earlier runs (errors.jsonl)."""
+    bad = set()
+    try:
+        with open(os.path.join(out, "errors.jsonl"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    bad.add(json.loads(line)["file"])
+                except (ValueError, KeyError):
+                    pass
+    except OSError:
+        pass
+    return bad
+
+
+def _prepare(exports, out, check=None):
+    """Read the exports, check the folder may take them, then write messages.jsonl and jobs.jsonl.
+    check(chat) runs before anything is written (the model check of 'run')."""
     _private_dir(out)
     exports = list(dict.fromkeys(os.path.abspath(os.path.expanduser(e)) for e in exports))  # the same folder twice counts once
     titles = {chat_title(e) for e in exports}
@@ -44,6 +61,8 @@ def _prepare(exports, out):
     old = _read_meta(out).get("chat")
     if old is not None and old != chat and _has_transcripts(out):
         sys.exit(f"{out} already holds transcripts of the chat {old!r}; use another --out for {chat!r}")
+    failed = _failed(out)
+    usable = lambda m: bool(m["file"]) and os.path.exists(m["file"]) and m["file"] not in failed
     by_key, plain, dupes = {}, [], set()
     for e in exports:
         part = read_export(e)
@@ -57,12 +76,14 @@ def _prepare(exports, out):
             if old is None:
                 by_key[key] = m
                 continue
-            # keep the copy whose audio is really on disk (a stalled export may lack the file)
-            keep, drop = (m, old) if m["file"] and not os.path.exists(old["file"] or "") and os.path.exists(m["file"]) else (old, m)
+            # keep the copy whose audio is on disk and readable (a stalled export may lack or break the file)
+            keep, drop = (m, old) if usable(m) and not usable(old) else (old, m)
             by_key[key] = keep
             if drop["file"] and drop["file"] != keep["file"]:
                 dupes.add(drop["file"])
     messages = sorted(plain + list(by_key.values()), key=lambda m: m["date"])
+    if check:
+        check(chat)
     with open(os.path.join(out, "messages.jsonl"), "w", encoding="utf-8") as f:
         for m in messages:
             f.write(json.dumps(m, ensure_ascii=False) + "\n")
@@ -92,7 +113,7 @@ def _check_model(out, model, quant, model_path, chat):
 def _render(out, title):
     if not os.path.exists(os.path.join(out, "messages.jsonl")):
         sys.exit(f"no messages.jsonl in {out}: run 'tgvt run' or 'tgvt parse' first")
-    messages = load_jsonl(os.path.join(out, "messages.jsonl"))
+    messages = load_jsonl(os.path.join(out, "messages.jsonl"), strict=True)
     rows = merge(messages, load_jsonl(os.path.join(out, "transcripts.jsonl")))
     write_txt(rows, os.path.join(out, "chat.txt"))
     write_html(rows, os.path.join(out, "chat.html"), title)
@@ -140,8 +161,8 @@ def main(argv=None):
     elif a.cmd == "render":
         _render(out, a.title)
     elif a.cmd == "run":
-        _, jobs, chat = _prepare(a.exports, out)
-        _check_model(out, a.model, "" if a.quant == "none" else a.quant, a.model_path, chat)
+        quant = "" if a.quant == "none" else a.quant
+        _, jobs, chat = _prepare(a.exports, out, check=lambda chat: _check_model(out, a.model, quant, a.model_path, chat))
         if a.port:
             from .dashboard import serve
             serve(out, a.port, background=True)

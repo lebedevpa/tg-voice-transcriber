@@ -13,10 +13,13 @@ def _fmt_dur(sec):
 
 def merge(messages, transcripts):
     """Attach transcript text and duration to each voice/round message."""
+    from .asr import fid
     by_file = {t["file"]: t for t in transcripts}
     rows = []
     for m in messages:
         t = by_file.get(m["file"]) if m["kind"] else None
+        if t is not None and t.get("fid") and t["fid"] != fid(m["file"]):
+            t = None  # the file under this name changed since it was transcribed
         rows.append({**m, "asr": t["text"] if t else None, "dur": t["dur"] if t else None})
     return rows
 
@@ -110,7 +113,7 @@ def write_html(rows, path, title="Telegram chat"):
         f.write(html)
 
 
-def load_jsonl(path):
+def load_jsonl(path, strict=False):
     if not os.path.exists(path):
         return []
     rows, bad = [], 0
@@ -122,6 +125,8 @@ def load_jsonl(path):
                 rows.append(json.loads(line))
             except ValueError:  # a half-written line after a crash
                 bad += 1
+    if bad and strict:
+        raise SystemExit(f"{path} is damaged ({bad} bad lines); run 'tgvt parse' again before rendering")
     if bad:
         print(f"warning: skipped {bad} damaged line(s) in {path}", flush=True)
     return rows

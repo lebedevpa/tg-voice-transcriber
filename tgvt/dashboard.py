@@ -65,7 +65,9 @@ class Progress:
             self._read_new()
             now, jobs = time.time(), self.jobs
             avg = {k: (v[1] / v[0] if v[0] else AVG_DUR.get(k, 25.0)) for k, v in self.dur.items()}
-            left = [j for j in jobs if j["file"] not in self.done]
+            ok = lambda j: j["file"] in self.done and self.done[j["file"]].get("fid", "") == j.get("fid", "")
+            current = {(j["file"], j.get("fid", "")) for j in jobs}
+            left = [j for j in jobs if not ok(j)]
             left_audio = sum(avg.get(j["kind"], 25.0) for j in left)
             self.hist = [h for h in self.hist if now - h[0] < 600] + [(now, self.audio)]
             h0 = self.hist[0]
@@ -74,14 +76,15 @@ class Progress:
             for j in jobs:
                 y = years.setdefault(j["date"][:4] or "?", [0, 0])
                 y[0] += 1
-                y[1] += j["file"] in self.done
-            kinds = {k: {"total": sum(j["kind"] == k for j in jobs), "done": sum(j["kind"] == k and j["file"] in self.done for j in jobs)} for k in ("voice", "round")}
+                y[1] += ok(j)
+            kinds = {k: {"total": sum(j["kind"] == k for j in jobs), "done": sum(j["kind"] == k and ok(j) for j in jobs)} for k in ("voice", "round")}
+            last = [r for r in self.last if (r["file"], r.get("fid", "")) in current]  # nothing from other chats or older files
             return {
                 "total": len(jobs), "done": len(jobs) - len(left), "audio_h": round(self.audio / 3600, 2),
                 "left_h": round(left_audio / 3600, 1), "rate": round(rate, 1) if rate else None,
                 "eta_min": round(left_audio / rate / 60) if rate else None, "running": self.running(),
                 "years": dict(sorted(years.items())), "kinds": kinds,
-                "last": [{"date": r["date"].replace("T", " ")[:16], "from": r.get("from", ""), "kind": r.get("kind", ""), "text": r["text"][:240]} for r in reversed(self.last)],
+                "last": [{"date": r["date"].replace("T", " ")[:16], "from": r.get("from", ""), "kind": r.get("kind", ""), "text": r["text"][:240]} for r in reversed(last)],
             }
 
 

@@ -84,7 +84,7 @@ class RenderTest(unittest.TestCase):
             p = os.path.join(tmp, "t.jsonl")
             with open(p, "w", encoding="utf-8") as f:
                 f.write('{"file": "a"}\n{"file": "b"}')
-            self.assertEqual(load_done(p), {"a", "b"})
+            self.assertEqual(load_done(p), {("a", ""), ("b", "")})
         finally:
             shutil.rmtree(tmp)
 
@@ -128,6 +128,41 @@ class RenderTest(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_changed_file_is_not_attached_and_is_redone(self):
+        from tgvt.asr import fid
+        tmp = tempfile.mkdtemp()
+        try:
+            exp = os.path.join(tmp, "e")
+            shutil.copytree(FIXTURE, exp)
+            path = os.path.join(exp, "voice_messages", "audio_1@02-01-2026_09-16-10.ogg")
+            with open(path, "wb") as f:
+                f.write(b"old")
+            msgs = read_export(exp)
+            tr = [{"file": msgs[1]["file"], "fid": fid(msgs[1]["file"]), "text": "old text", "dur": 1.0}]
+            self.assertEqual(merge(msgs, tr)[1]["asr"], "old text")
+            with open(path, "wb") as f:
+                f.write(b"a different, longer file")  # re-exported: same name, other content
+            self.assertIsNone(merge(msgs, tr)[1]["asr"])
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_rejected_model_leaves_files_alone(self):
+        from tgvt.__main__ import _check_model, _prepare
+        tmp = tempfile.mkdtemp()
+        try:
+            out = os.path.join(tmp, "out")
+            _prepare([FIXTURE], out, check=lambda chat: _check_model(out, "m", "int8", "", chat))
+            with open(os.path.join(out, "transcripts.jsonl"), "w") as f:
+                f.write('{"file": "a"}\n')
+            before = _read(os.path.join(out, "messages.jsonl"))
+            os.utime(os.path.join(out, "messages.jsonl"), (1, 1))
+            with self.assertRaises(SystemExit):
+                _prepare([FIXTURE], out, check=lambda chat: _check_model(out, "other", "int8", "", chat))
+            self.assertEqual(os.stat(os.path.join(out, "messages.jsonl")).st_mtime, 1)
+            self.assertEqual(_read(os.path.join(out, "messages.jsonl")), before)
+        finally:
+            shutil.rmtree(tmp)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -160,7 +195,7 @@ class SafetyTest(unittest.TestCase):
             p = os.path.join(tmp, "t.jsonl")
             with open(p, "w", encoding="utf-8") as f:
                 f.write('{"file": "a"}\n{"file": "b"')
-            self.assertEqual(load_done(p), {"a"})
+            self.assertEqual(load_done(p), {("a", "")})
             self.assertEqual(_read(p), '{"file": "a"}\n')
         finally:
             shutil.rmtree(tmp)
